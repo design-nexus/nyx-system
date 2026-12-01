@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 authors = ["Ken Smith"]
-repository = "https://github.com/nyxos-project/nyx-system"
+repository = "https://github.com/design-nexus/nyx-system"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -24,5 +24,5 @@ strip = true
 
 # The theme engine (nyx-design) takes nyx-config from this repository by git; here it's
 # this checkout's, so the programs carry one copy.
-[patch."https://github.com/nyxos-project/nyx-system.git"]
+[patch."https://github.com/design-nexus/nyx-system.git"]
 nyx-config = { path = "crates/nyx-config" }

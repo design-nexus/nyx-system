@@ -4,7 +4,7 @@
 <!-- The Nyx System Manager's actions: each kind of system change is its own. -->
 <policyconfig>
   <vendor>NyxOS</vendor>
-  <vendor_url>https://github.com/nyxos-project/nyx-system</vendor_url>
+  <vendor_url>https://github.com/design-nexus/nyx-system</vendor_url>
 
   <action id="io.github.nyxos_project.system.read">
     <description>Read the system's settings and history</description>
