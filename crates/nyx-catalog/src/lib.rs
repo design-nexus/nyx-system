@@ -3,7 +3,7 @@
 //! welcome, store) and the presets.
 //!
 //! Each item has a [`Scope`]. Most software is the user's own: it goes into their Nix
-//! profile from the system's channel (`github:nyxos-project/nyxos/stable#firefox`), or
+//! profile from the system's channel (`github:design-nexus/nyxos/stable#firefox`), or
 //! Flathub, with no password and no rebuild. Only what the system has to provide
 //! (services, groups, drivers, Nyx components built into the desktop) is installed for
 //! everyone.
@@ -28,7 +28,7 @@ pub const NYX_APPS: &str = "/etc/nyx/apps";
 pub const SYSTEM_FLAKE_LOCK: &str = "/etc/nyxos/flake/flake.lock";
 
 /// The channel when the system's flake doesn't say (a machine that isn't NyxOS).
-pub const DEFAULT_CHANNEL: &str = "github:nyxos-project/nyxos/stable";
+pub const DEFAULT_CHANNEL: &str = "github:design-nexus/nyxos/stable";
 
 const BUILTIN: &str = include_str!("../catalog.toml");
 
@@ -742,7 +742,7 @@ pub fn flatpak(apps: &[String], install: bool, mut line: impl FnMut(&str)) -> Re
 pub struct ProfileElement {
     /// Its name in the profile (`nix profile upgrade NAME`).
     pub name: String,
-    /// The flake it was added from, as given (`github:nyxos-project/nyxos/stable`).
+    /// The flake it was added from, as given (`github:design-nexus/nyxos/stable`).
     pub url: String,
     /// `legacyPackages.x86_64-linux.firefox`.
     pub attr_path: Option<String>,
@@ -819,7 +819,7 @@ pub fn profile_elements() -> BTreeMap<String, String> {
     profile().into_iter().map(|e| (e.name.clone(), e.reference())).collect()
 }
 
-/// The channel the system follows (`github:nyxos-project/nyxos/stable`), from the
+/// The channel the system follows (`github:design-nexus/nyxos/stable`), from the
 /// `nyxos` input of the system's flake.
 pub fn channel() -> Option<String> {
     let text = std::fs::read_to_string(SYSTEM_FLAKE_LOCK).ok()?;
@@ -1124,7 +1124,7 @@ mod tests {
         let c = catalog();
         let pick: BTreeSet<String> =
             ["docker", "vscode", "nyx-mail", "steam", "firefox", "nyx-assistant"].map(String::from).into();
-        let have = Installed { channel: Some("github:nyxos-project/nyxos/testing".into()), ..Installed::default() };
+        let have = Installed { channel: Some("github:design-nexus/nyxos/testing".into()), ..Installed::default() };
         let plan = c.plan(&pick, "ken", &have).unwrap();
         // Docker turns on a service and a group, and the Assistant is part of the desktop.
         assert_eq!(plan.changes[0], Change::AddPackages { packages: vec!["docker-compose".into()], unfree: vec![] });
@@ -1134,7 +1134,7 @@ mod tests {
         assert!(!plan.changes.contains(&Change::NyxApp { name: "mail".into(), enabled: Some(true) }));
         // Firefox, VS Code and Nyx Mail are the user's, from the system's channel.
         for attr in ["firefox", "vscode", "nyx-mail"] {
-            assert!(plan.profiles.contains(&format!("github:nyxos-project/nyxos/testing#{attr}")), "{attr}: {:?}", plan.profiles);
+            assert!(plan.profiles.contains(&format!("github:design-nexus/nyxos/testing#{attr}")), "{attr}: {:?}", plan.profiles);
         }
         assert_eq!(plan.flatpaks, vec!["com.valvesoftware.Steam".to_string()]);
         let docker = plan.consent.iter().find(|c| matches!(c, Consent::Group { group, .. } if group == "docker")).unwrap();
@@ -1187,12 +1187,12 @@ mod tests {
     fn profile_elements_and_versions() {
         let e = ProfileElement {
             name: "claude-code".into(),
-            url: "github:nyxos-project/nyxos/stable".into(),
+            url: "github:design-nexus/nyxos/stable".into(),
             attr_path: Some("legacyPackages.x86_64-linux.claude-code".into()),
             store_paths: vec!["/nix/store/abc-claude-code-2.1.152".into()],
         };
         assert_eq!(e.package(), Some("claude-code"));
-        assert_eq!(e.reference(), "github:nyxos-project/nyxos/stable#claude-code");
+        assert_eq!(e.reference(), "github:design-nexus/nyxos/stable#claude-code");
         assert_eq!(e.version().as_deref(), Some("2.1.152"));
         let omp = ProfileElement {
             url: "github:can1357/oh-my-pi".into(),
@@ -1208,8 +1208,8 @@ mod tests {
 
     #[test]
     fn the_channel_comes_from_the_system_flake() {
-        let lock = r#"{"nodes":{"root":{"inputs":{"nyxos":"nyxos_2"}},"nyxos_2":{"original":{"type":"github","owner":"nyxos-project","repo":"nyxos","ref":"testing"}}},"root":"root","version":7}"#;
-        assert_eq!(channel_from_lock(lock).as_deref(), Some("github:nyxos-project/nyxos/testing"));
+        let lock = r#"{"nodes":{"root":{"inputs":{"nyxos":"nyxos_2"}},"nyxos_2":{"original":{"type":"github","owner":"design-nexus","repo":"nyxos","ref":"testing"}}},"root":"root","version":7}"#;
+        assert_eq!(channel_from_lock(lock).as_deref(), Some("github:design-nexus/nyxos/testing"));
         assert_eq!(channel_from_lock(r#"{"nodes":{"root":{}},"root":"root"}"#), None);
     }
 

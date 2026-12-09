@@ -32,7 +32,7 @@ fn machine() -> Snapshot {
     codex.recipe = 2;
     Snapshot {
         channel: Channel {
-            url: Some("github:nyxos-project/nyxos/stable".into()),
+            url: Some("github:design-nexus/nyxos/stable".into()),
             branch: "stable".into(),
             installed: Some(rev("434e34eaaaaa", 1_793_836_800)),
             head: Some(rev("9f00ba1bbbbb", 1_794_009_600)),
@@ -57,7 +57,7 @@ fn machine() -> Snapshot {
             // Notepad from the channel, per user, with news at its head.
             ProfileElement {
                 name: "nyx-notepad".into(),
-                url: "github:nyxos-project/nyxos/stable#nyx-notepad".into(),
+                url: "github:design-nexus/nyxos/stable#nyx-notepad".into(),
                 aliases: vec!["notepad".into()],
                 version: Some("0.1.0-unstable-2026-11-01".into()),
                 update: Some("0.1.0-unstable-2026-11-08".into()),
@@ -67,7 +67,7 @@ fn machine() -> Snapshot {
             // Codex in the profile from the channel, already the head's.
             ProfileElement {
                 name: "codex-1".into(),
-                url: "github:nyxos-project/nyxos/stable#codex".into(),
+                url: "github:design-nexus/nyxos/stable#codex".into(),
                 tool: true,
                 aliases: vec!["openai-codex".into()],
                 version: Some("0.167.0".into()),

@@ -284,8 +284,8 @@ fn profile(names: &[String], line: &mut dyn FnMut(&str)) -> Result<(String, Vec<
     let signers = std::path::Path::new(crate::signed::SIGNERS);
     let stable = elements
         .iter()
-        .any(|e| e.url.starts_with("github:nyxos-project/nyxos/stable") && (names.is_empty() || names.contains(&e.name)));
-    let url = "https://github.com/nyxos-project/nyxos";
+        .any(|e| e.url.starts_with("github:design-nexus/nyxos/stable") && (names.is_empty() || names.contains(&e.name)));
+    let url = "https://github.com/design-nexus/nyxos";
     let checked = stable && signers.is_file();
     if checked {
         let head = crate::signed::head(url, "refs/heads/stable")?;
@@ -342,7 +342,7 @@ fn stable_revs() -> Vec<String> {
         .as_object()
         .into_iter()
         .flat_map(|m| m.values())
-        .filter(|e| e["originalUrl"].as_str().is_some_and(|u| u.starts_with("github:nyxos-project/nyxos/stable")))
+        .filter(|e| e["originalUrl"].as_str().is_some_and(|u| u.starts_with("github:design-nexus/nyxos/stable")))
         .filter_map(|e| crate::signed::locked_rev(e["url"].as_str()?).map(String::from))
         .collect();
     revs.sort();

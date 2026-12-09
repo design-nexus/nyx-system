@@ -30,7 +30,7 @@ the sections after it describe what replaced it.
 Apps and tools are each person's own. A catalog item's `scope` says who gets it:
 
 - **For you** (the default): its packages, and its Nyx apps as `nyx-<name>`, go into the
-  person's Nix profile from the system's channel, `github:nyxos-project/nyxos/<branch>#NAME`
+  person's Nix profile from the system's channel, `github:design-nexus/nyxos/<branch>#NAME`
   (the nyxos flake's `legacyPackages`: the channel's nixpkgs, its tool pins and its
   standalone Nyx apps; unfree only for what the catalog marks unfree, after the license is
   accepted). No password, no rebuild, other accounts unaffected; `nix profile upgrade`

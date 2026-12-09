@@ -168,7 +168,7 @@ pub fn date(secs: i64) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Channel {
-    /// `github:nyxos-project/nyxos/stable`.
+    /// `github:design-nexus/nyxos/stable`.
     pub url: Option<String>,
     /// `stable`.
     pub branch: String,

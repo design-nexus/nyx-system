@@ -102,9 +102,9 @@ pub fn verify(url: &str, rev: &str, signers: &Path) -> Result<String> {
     bail!("NyxOS {short} isn't signed by a NyxOS release key, so it isn't installed")
 }
 
-/// The revision a locked NyxOS URL names (`github:nyxos-project/nyxos/<rev>?narHash=…`).
+/// The revision a locked NyxOS URL names (`github:design-nexus/nyxos/<rev>?narHash=…`).
 pub fn locked_rev(url: &str) -> Option<&str> {
-    let rest = url.strip_prefix("github:nyxos-project/nyxos/")?;
+    let rest = url.strip_prefix("github:design-nexus/nyxos/")?;
     let rev = rest.split(['?', '#']).next()?;
     (rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())).then_some(rev)
 }
@@ -163,8 +163,8 @@ mod tests {
     #[test]
     fn locked_revisions_and_release_order() {
         let rev = "0123456789abcdef0123456789abcdef01234567";
-        assert_eq!(locked_rev(&format!("github:nyxos-project/nyxos/{rev}?narHash=sha256-x")), Some(rev));
-        assert_eq!(locked_rev("github:nyxos-project/nyxos/stable"), None);
+        assert_eq!(locked_rev(&format!("github:design-nexus/nyxos/{rev}?narHash=sha256-x")), Some(rev));
+        assert_eq!(locked_rev("github:design-nexus/nyxos/stable"), None);
         assert_eq!(locked_rev(&format!("github:someone/nyxos/{rev}")), None);
         assert_eq!(release_number("known-good/24"), Some(24));
         assert!(not_older(24, Some(24)).is_ok() && not_older(25, None).is_ok());
@@ -177,10 +177,10 @@ mod tests {
     fn the_nyxos_input_of_a_lock() {
         let lock = r#"{"root":"root","version":7,"nodes":{
             "root":{"inputs":{"nyxos":"nyxos_2"}},
-            "nyxos_2":{"locked":{"type":"github","owner":"nyxos-project","repo":"nyxos","rev":"3a680dfc51c01d72d1e3840152bc67aa93b6e861"},
-                       "original":{"type":"github","owner":"nyxos-project","repo":"nyxos","ref":"stable"}}}}"#;
+            "nyxos_2":{"locked":{"type":"github","owner":"design-nexus","repo":"nyxos","rev":"3a680dfc51c01d72d1e3840152bc67aa93b6e861"},
+                       "original":{"type":"github","owner":"design-nexus","repo":"nyxos","ref":"stable"}}}}"#;
         let c = channel_in_lock(lock).unwrap();
-        assert_eq!((c.branch.as_str(), c.url()), ("stable", "https://github.com/nyxos-project/nyxos".to_string()));
+        assert_eq!((c.branch.as_str(), c.url()), ("stable", "https://github.com/design-nexus/nyxos".to_string()));
         assert_eq!(c.rev, "3a680dfc51c01d72d1e3840152bc67aa93b6e861");
         assert!(channel_in_lock(r#"{"root":"root","nodes":{"root":{"inputs":{}}}}"#).is_none());
         let path = lock.replace(r#""type":"github","owner""#, r#""type":"path","owner""#);
