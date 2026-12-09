@@ -775,8 +775,8 @@ async fn run(args: &[&str]) -> Result<()> {
         ["health"] => run_sysinfo("health", &[]).await?,
         ["diagnostics", rest @ ..] => run_sysinfo("diagnostics", rest).await?,
         ["services-live"] => run_sysinfo("services-live", &[]).await?,
-        ["keep-awake", action] => run_user_toggle("nyx-keep-awake.service", action)?,
-        ["taildrop-receive", action] => run_user_toggle("nyx-tailscale-receive.service", action)?,
+        ["keep-awake", action] => run_keep_awake(action)?,
+        ["taildrop-receive", action] => run_taildrop_receive(action)?,
         _ => {
             eprint!("{}", usage());
             std::process::exit(exit::USAGE);
@@ -1062,43 +1062,64 @@ async fn run_sysinfo(cmd: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn run_user_toggle(unit: &str, action: &str) -> Result<()> {
+fn unit_is_active(unit: &str) -> bool {
+    std::process::Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", unit])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn run_transient_toggle(unit: &str, description: &str, cmd: &[&str], action: &str) -> Result<()> {
     match action {
         "on" | "start" => {
-            let status = std::process::Command::new("systemctl")
-                .args(["--user", "start", unit])
-                .status()?;
-            if !status.success() {
-                bail!("failed to start {unit}");
+            if !unit_is_active(unit) {
+                let status = std::process::Command::new("systemd-run")
+                    .args(["--user", "--collect", "--unit", unit, "--description", description])
+                    .args(cmd)
+                    .status()?;
+                if !status.success() {
+                    bail!("failed to start {unit}");
+                }
             }
             println!("{unit}: active");
         }
         "off" | "stop" => {
-            let status = std::process::Command::new("systemctl")
-                .args(["--user", "stop", unit])
-                .status()?;
-            if !status.success() {
-                bail!("failed to stop {unit}");
+            if unit_is_active(unit) {
+                let status = std::process::Command::new("systemctl")
+                    .args(["--user", "stop", unit])
+                    .status()?;
+                if !status.success() {
+                    bail!("failed to stop {unit}");
+                }
             }
             println!("{unit}: inactive");
         }
         "status" => {
-            let out = std::process::Command::new("systemctl")
-                .args(["--user", "is-active", unit])
-                .output()?;
-            let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            println!(
-                "{}",
-                if state.is_empty() {
-                    "inactive"
-                } else {
-                    &state
-                }
-            );
+            println!("{}", if unit_is_active(unit) { "active" } else { "inactive" });
         }
         _ => bail!("expected on, off, or status"),
     }
     Ok(())
+}
+
+fn run_keep_awake(action: &str) -> Result<()> {
+    run_transient_toggle(
+        "nyx-keep-awake.service",
+        "Keep awake (Nyx)",
+        &["systemd-inhibit", "--what=idle", "--who=NyxOS", "--why=Keep awake", "sleep", "infinity"],
+        action,
+    )
+}
+
+fn run_taildrop_receive(action: &str) -> Result<()> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let downloads = format!("{home}/Downloads");
+    run_transient_toggle(
+        "nyx-tailscale-receive.service",
+        "Receive Taildrop files (Nyx)",
+        &["tailscale", "file", "get", "--loop", "--conflict=rename", &downloads],
+        action,
+    )
 }
 
 /// Seconds since the epoch as the local date and time, `2026-11-16 14:05`.
