@@ -195,42 +195,43 @@ where
     spinner.abort();
     reader.abort();
     let elapsed = started.elapsed();
-    let st = state.lock().unwrap();
-    st.clear();
-    match &result {
-        Ok(_) => {
-            if let Some(stage) = st.stage.as_ref().filter(|_| !st.provisional) {
-                st.done(stage);
-            }
-            if tty {
-                eprintln!("\n\x1b[32m●\x1b[0m Done: {done} ({})", took(elapsed));
-            } else {
-                eprintln!("Done: {done} ({})", took(elapsed));
-            }
-        }
-        Err(e) => {
-            if let (true, Some(stage), false) = (tty, &st.stage, st.provisional) {
-                eprintln!("  \x1b[31m✗\x1b[0m {stage}");
-            }
-            if !st.tail.is_empty() {
-                eprintln!("\n{}The build's last lines:{}", dim(tty), reset(tty));
-                for l in &st.tail {
-                    eprintln!("  {}{l}{}", dim(tty), reset(tty));
+    {
+        let st = state.lock().unwrap();
+        st.clear();
+        match &result {
+            Ok(_) => {
+                if let Some(stage) = st.stage.as_ref().filter(|_| !st.provisional) {
+                    st.done(stage);
+                }
+                if tty {
+                    eprintln!("\n\x1b[32m●\x1b[0m Done: {done} ({})", took(elapsed));
+                } else {
+                    eprintln!("Done: {done} ({})", took(elapsed));
                 }
             }
-            let why = e.to_string();
-            let why = why.trim_start_matches("org.freedesktop.DBus.Error.Failed: ");
-            if tty {
-                eprintln!("\n\x1b[31m●\x1b[0m Failed: {why}");
-            } else {
-                eprintln!("Failed: {why}");
-            }
-            if let Some(path) = log_path() {
-                eprintln!("  Everything it printed: {}", path.display());
+            Err(e) => {
+                if let (true, Some(stage), false) = (tty, &st.stage, st.provisional) {
+                    eprintln!("  \x1b[31m✗\x1b[0m {stage}");
+                }
+                if !st.tail.is_empty() {
+                    eprintln!("\n{}The build's last lines:{}", dim(tty), reset(tty));
+                    for l in &st.tail {
+                        eprintln!("  {}{l}{}", dim(tty), reset(tty));
+                    }
+                }
+                let why = e.to_string();
+                let why = why.trim_start_matches("org.freedesktop.DBus.Error.Failed: ");
+                if tty {
+                    eprintln!("\n\x1b[31m●\x1b[0m Failed: {why}");
+                } else {
+                    eprintln!("Failed: {why}");
+                }
+                if let Some(path) = log_path() {
+                    eprintln!("  Everything it printed: {}", path.display());
+                }
             }
         }
     }
-    drop(st);
     if elapsed >= NOTIFY_AFTER {
         match &result {
             Ok(_) => notify(done, &format!("{title}: done in {}", took(elapsed)), true).await,
