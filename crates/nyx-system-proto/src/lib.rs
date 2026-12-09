@@ -147,6 +147,7 @@ pub const SERVICES: &[(&str, &str)] = &[
     ("libvirtd", "Virtual machines (libvirt)"),
     ("ollama", "Ollama, local AI models"),
     ("mullvad", "Mullvad VPN"),
+    ("tor", "Tor anonymity network"),
 ];
 
 /// Groups the manager may add users to, with what membership allows.
@@ -211,6 +212,8 @@ pub struct Firewall {
     pub tcp: BTreeSet<u16>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub udp: BTreeSet<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_killswitch: Option<bool>,
 }
 
 impl Firewall {
@@ -229,6 +232,9 @@ pub struct Power {
     /// Seconds asleep before suspend-then-hibernate hibernates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hibernate_delay: Option<u32>,
+    /// Battery charge end threshold (`80` or `100`, `None` leaves the hardware default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charge_limit: Option<u8>,
 }
 
 impl Power {
@@ -359,6 +365,9 @@ pub struct SystemSettings {
     /// Face, fingerprint and security-key sign-in (`nyx.biometrics`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub biometrics: Option<Biometrics>,
+    /// Tor pluggable-transport bridges (`UseBridges 1`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tor_bridges: Vec<String>,
 }
 
 /// Where each sign-in method is tried before the password ([`BIOMETRIC_SURFACES`]).
@@ -523,6 +532,7 @@ impl Default for SystemSettings {
             hardware: hardware::Hardware::default(),
             logo: None,
             biometrics: None,
+            tor_bridges: Vec::new(),
         }
     }
 }
@@ -651,6 +661,18 @@ pub enum Change {
     Biometrics {
         value: Option<Biometrics>,
     },
+    /// Battery charge limit (`Some(80)`, `Some(100)`, or `None` to clear).
+    ChargeLimit {
+        limit: Option<u8>,
+    },
+    /// System-wide nftables VPN killswitch (`None` gives it back to the configuration).
+    VpnKillswitch {
+        enabled: Option<bool>,
+    },
+    /// Tor bridge lines (empty clears `UseBridges`).
+    TorBridges {
+        bridges: Vec<String>,
+    },
 }
 
 impl Change {
@@ -658,9 +680,9 @@ impl Change {
     pub fn action(&self) -> &'static str {
         match self {
             Change::AddPackages { .. } | Change::RemovePackages { .. } | Change::NyxApp { .. } => action::PACKAGES,
-            Change::Service { .. } => action::SERVICES,
+            Change::Service { .. } | Change::TorBridges { .. } => action::SERVICES,
             Change::GroupMember { .. } => action::GROUPS,
-            Change::Firewall { .. } | Change::FirewallPort { .. } => action::FIREWALL,
+            Change::Firewall { .. } | Change::FirewallPort { .. } | Change::VpnKillswitch { .. } => action::FIREWALL,
             Change::AddPerson { .. } | Change::RemovePerson { .. } | Change::PersonAdmin { .. } | Change::FullName { .. } => {
                 action::ACCOUNTS
             }
@@ -758,6 +780,15 @@ impl Change {
             }
             Change::NvidiaDriver { .. } => Ok(()),
             Change::Biometrics { value } => value.as_ref().map_or(Ok(()), Biometrics::validate),
+            Change::ChargeLimit { limit } => {
+                ensure!(
+                    limit.is_none_or(|v| matches!(v, 80 | 100)),
+                    "charge limit must be 80 or 100"
+                );
+                Ok(())
+            }
+            Change::VpnKillswitch { .. } => Ok(()),
+            Change::TorBridges { bridges } => validate_tor_bridges(bridges),
         }
     }
 }
@@ -868,6 +899,11 @@ impl SystemSettings {
                     s.hardware.nvidia_proprietary = *proprietary;
                 }
                 Change::Biometrics { value } => s.biometrics = value.clone(),
+                Change::ChargeLimit { limit } => s.power.charge_limit = *limit,
+                Change::VpnKillswitch { enabled } => s.firewall.vpn_killswitch = *enabled,
+                Change::TorBridges { bridges } => {
+                    s.tor_bridges = bridges.iter().map(|b| normalize_tor_bridge(b)).collect();
+                }
             }
         }
         Ok(s)
@@ -880,6 +916,35 @@ impl SystemSettings {
         }
         Ok(s)
     }
+}
+
+pub fn normalize_tor_bridge(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix("Bridge")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .unwrap_or(trimmed)
+        .trim()
+        .to_owned()
+}
+
+pub fn validate_tor_bridges(bridges: &[String]) -> Result<()> {
+    ensure!(bridges.len() <= 16, "too many Tor bridge lines (max 16)");
+    for raw in bridges {
+        let line = normalize_tor_bridge(raw);
+        ensure!(
+            (1..=512).contains(&line.len())
+                && line.bytes().all(|b| (32..=126).contains(&b))
+                && !line.contains([';', '"', '\'', '\\', '`']),
+            "invalid Tor bridge line"
+        );
+        let valid_prefix = ["obfs4", "webtunnel", "snowflake", "meek_lite", "scramblesuit"]
+            .iter()
+            .any(|p| line.starts_with(p))
+            || line.as_bytes().first().is_some_and(|b| b.is_ascii_digit() || *b == b'[');
+        ensure!(valid_prefix, "unsupported Tor bridge transport: {line}");
+    }
+    Ok(())
 }
 
 /// RFC 1123 labels, one of them: what NixOS's networking.hostName accepts.
@@ -1441,5 +1506,43 @@ mod tests {
         assert_eq!(all.len(), HISTORY_KEEP);
         assert_eq!(all[0].time, (HISTORY_KEEP + 4) as i64, "newest first");
         assert_eq!(read_history(&path, 3).len(), 3);
+    }
+
+    #[test]
+    fn validates_charge_limit_killswitch_and_tor_bridges() {
+        assert!(Change::ChargeLimit { limit: Some(80) }.validate().is_ok());
+        assert!(Change::ChargeLimit { limit: Some(100) }.validate().is_ok());
+        assert!(Change::ChargeLimit { limit: None }.validate().is_ok());
+        assert!(Change::ChargeLimit { limit: Some(50) }.validate().is_err());
+
+        assert!(Change::VpnKillswitch { enabled: Some(true) }.validate().is_ok());
+
+        let valid_bridges = Change::TorBridges {
+            bridges: vec!["Bridge obfs4 192.0.2.1:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=abc iat-mode=0".into()],
+        };
+        assert!(valid_bridges.validate().is_ok());
+
+        let bad_bridge = Change::TorBridges {
+            bridges: vec!["obfs4 192.0.2.1:443; rm -rf /".into()],
+        };
+        assert!(bad_bridge.validate().is_err());
+
+        let unknown_transport = Change::TorBridges {
+            bridges: vec!["exec /bin/sh".into()],
+        };
+        assert!(unknown_transport.validate().is_err());
+
+        let base = SystemSettings::default();
+        let next = base
+            .with(&[
+                Change::ChargeLimit { limit: Some(80) },
+                Change::VpnKillswitch { enabled: Some(true) },
+                valid_bridges,
+            ])
+            .unwrap();
+        assert_eq!(next.power.charge_limit, Some(80));
+        assert_eq!(next.firewall.vpn_killswitch, Some(true));
+        assert_eq!(next.tor_bridges.len(), 1);
+        assert!(next.tor_bridges[0].starts_with("obfs4 "));
     }
 }

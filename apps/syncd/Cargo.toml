@@ -1,0 +1,25 @@
+[package]
+name = "nyx-syncd"
+description = "Encrypted multi-device Settings Sync daemon for NyxOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "nyx-syncd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+nyx-config = { path = "../../crates/nyx-config" }
+nyx-openpgp = { path = "../../crates/nyx-openpgp" }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

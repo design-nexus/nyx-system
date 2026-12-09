@@ -1,6 +1,21 @@
 [workspace]
 resolver = "3"
-members = ["crates/nyx-config", "crates/nyx-system-proto", "crates/nyx-catalog", "crates/nyx-update", "apps/system-manager", "apps/system-cli", "apps/themed", "apps/recovery"]
+members = [
+    "crates/nyx-config",
+    "crates/nyx-openpgp",
+    "crates/nyx-system-proto",
+    "crates/nyx-catalog",
+    "crates/nyx-update",
+    "apps/system-manager",
+    "apps/system-cli",
+    "apps/themed",
+    "apps/recovery",
+    "apps/syncd",
+    "apps/automationd",
+    "apps/powerd",
+    "apps/configd",
+    "apps/sysinfod",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,6 +38,9 @@ lto = "thin"
 strip = true
 
 # The theme engine (nyx-design) takes nyx-config from this repository by git; here it's
-# this checkout's, so the programs carry one copy.
+# this checkout's, so the programs carry one copy. Keep both owners: pinned theme
+# crates still name nyxos-project until that pin moves.
+[patch."https://github.com/nyxos-project/nyx-system.git"]
+nyx-config = { path = "crates/nyx-config" }
 [patch."https://github.com/design-nexus/nyx-system.git"]
 nyx-config = { path = "crates/nyx-config" }

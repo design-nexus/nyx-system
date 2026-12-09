@@ -324,6 +324,21 @@ fn check_against_system(c: &Change) -> Result<(), String> {
         Change::FullName { user, .. } if !people().contains(user) || !declared().contains(user) => {
             Err(format!("{user}'s name isn't one NyxOS's configuration sets"))
         }
+        Change::ChargeLimit { limit: Some(_) } => {
+            let supported = std::fs::read_dir("/sys/class/power_supply")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|entry| {
+                    entry.file_name().to_string_lossy().starts_with("BAT")
+                        && entry.path().join("charge_control_end_threshold").is_file()
+                });
+            if supported {
+                Ok(())
+            } else {
+                Err("battery charge limit is not supported on this hardware".into())
+            }
+        }
         _ => Ok(()),
     }
 }
@@ -514,6 +529,9 @@ impl Manager {
         }
         let uid = authorize(conn, &header, action::MOUNTS).await?;
         let _guard = self.busy.try_lock().map_err(|_| failed("another system change is running"))?;
+        if self.config.read_settings().map_err(failed)?.mounts.contains_key(id) {
+            return Err(fdo::Error::InvalidArgs(format!("mount {id} already exists")));
+        }
         let file = std::path::Path::new(nyx_system_proto::MOUNT_LOGINS).join(id);
         if !login.is_empty() {
             use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};

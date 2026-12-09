@@ -66,7 +66,7 @@ pub fn tags_at(ls_remote: &str, rev: &str) -> Vec<String> {
             (sha == rev).then(|| (n, tag.to_string()))
         })
         .collect();
-    tags.sort_by(|a, b| b.0.cmp(&a.0));
+    tags.sort_by_key(|a| std::cmp::Reverse(a.0));
     tags.into_iter().map(|(_, t)| t).collect()
 }
 

@@ -6,7 +6,7 @@ mod update;
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use nyx_catalog::{Catalog, Found, Installed, Scope, Tier};
-use nyx_config::{Layer, Layers};
+use nyx_config::Layers;
 use nyx_system_proto::{Change, GROUPS, Generation, SERVICES, SystemProxy, SystemSettings};
 use std::collections::BTreeSet;
 
@@ -25,8 +25,12 @@ nyx-system: NyxOS's system settings, packages, services and generations
   nyx-system service NAME on|off|default
   nyx-system app NAME on|off|default      A Nyx app (mail, media-player, ...)
   nyx-system firewall on|off|default
+  nyx-system firewall killswitch on|off|default
   nyx-system port open|close PORT tcp|udp In the firewall
   nyx-system power KEY ACTION|default     HandleLidSwitch suspend, HandlePowerKey ...
+  nyx-system power charge-limit 80|100|default
+  nyx-system tor bridges [LINE...|--clear]
+                                          Tor pluggable-transport bridges
   nyx-system person add NAME 'FULL NAME' [--admin] [--password-stdin]
   nyx-system person remove NAME           An account NyxOS made (its home stays)
   nyx-system person admin NAME on|off
@@ -76,6 +80,29 @@ nyx-system: NyxOS's system settings, packages, services and generations
   nyx-system config get DOMAIN KEY [--below-user]
   nyx-system config set DOMAIN KEY VALUE  Your own setting (VALUE is TOML)
   nyx-system config reset DOMAIN KEY
+  nyx-system config describe              All unified Config1 settings & schema
+  nyx-system config get-id ID...          Read unified Config1 settings
+  nyx-system config set-id ID VALUE [--yes]
+                                          Set unified Config1 setting (JSON or TOML)
+  nyx-system config history               History of tracked user-layer changes
+  nyx-system config rollback REV [--dry-run]
+  nyx-system config export [--output FILE]
+  nyx-system config apply FILE [--only ID...] [--dry-run]
+  nyx-system config profile save NAME [FILE]
+  nyx-system config profile load NAME
+  nyx-system config profile apply NAME [--only ID...] [--dry-run]
+  nyx-system config reset-all --yes
+
+  nyx-system sync <status|init|trust|revoke|select|override|exchange|publish|receive|resolve|recover>
+  nyx-system automation <list|put|remove|run|history|enable|disable>
+  nyx-system info [TOPIC...]               Live system telemetry snapshot (SystemInfo1)
+  nyx-system health                       Lightweight system & user health overview
+  nyx-system diagnostics [UNIT] [--lines N]
+                                          Journal errors, crashes & update diagnostics
+  nyx-system services-live                Live system & user systemd service catalog
+  nyx-system keep-awake on|off|status     Inhibit idle sleep (nyx-keep-awake.service)
+  nyx-system taildrop-receive on|off|status
+                                          Receive Taildrop files (nyx-tailscale-receive)
 
 Changes to the system are built first and only switched to when the build works.
 ";
@@ -447,7 +474,25 @@ async fn run(args: &[&str]) -> Result<()> {
         }
         ["service", name, state] => apply(vec![Change::Service { name: name.to_string(), enabled: on_off(state)? }]).await?,
         ["app", name, state] => apply(vec![Change::NyxApp { name: name.to_string(), enabled: on_off(state)? }]).await?,
+        ["firewall", "killswitch", state] => {
+            apply(vec![Change::VpnKillswitch { enabled: on_off(state)? }]).await?
+        }
         ["firewall", state] => apply(vec![Change::Firewall { enabled: on_off(state)? }]).await?,
+        ["tor", "bridges", "--clear"] => {
+            apply(vec![Change::TorBridges { bridges: Vec::new() }]).await?
+        }
+        ["tor", "bridges", lines @ ..] if !lines.is_empty() => {
+            apply(vec![Change::TorBridges {
+                bridges: lines.iter().map(|s| s.to_string()).collect(),
+            }])
+            .await?
+        }
+        ["tor", "bridges"] => {
+            let s: SystemSettings = serde_json::from_str(&proxy().await?.settings().await?)?;
+            for b in &s.tor_bridges {
+                println!("{b}");
+            }
+        }
         ["hardware"] => {
             let h = nyx_system_proto::hardware::detect(std::path::Path::new("/"));
             for g in &h.gpus {
@@ -470,6 +515,15 @@ async fn run(args: &[&str]) -> Result<()> {
         ["port", how @ ("open" | "close"), port, protocol] => {
             let port: u16 = port.parse().context("a port is a number from 1 to 65535")?;
             apply(vec![Change::FirewallPort { port, protocol: protocol.to_string(), open: *how == "open" }]).await?
+        }
+        ["power", "charge-limit", val] => {
+            let limit = match *val {
+                "80" => Some(80),
+                "100" => Some(100),
+                "default" => None,
+                other => bail!("80, 100 or default, not {other}"),
+            };
+            apply(vec![Change::ChargeLimit { limit }]).await?
         }
         ["power", key, action] => {
             let action = (*action != "default").then(|| action.to_string());
@@ -573,8 +627,132 @@ async fn run(args: &[&str]) -> Result<()> {
                 None => std::process::exit(1),
             }
         }
-        ["config", "set", domain, key, v] => layers.set(Layer::User, domain, key, value(v))?,
-        ["config", "reset", domain, key] => layers.reset(Layer::User, domain, key)?,
+        ["config", "set", domain, key, v] => layers.set_tracked(domain, key, value(v), "cli")?,
+        ["config", "reset", domain, key] => layers.reset_tracked(domain, key, "cli")?,
+        ["config", "describe"] => {
+            let p = config_proxy().await?;
+            println!("{}", p.call::<_, _, String>("Describe", &()).await?);
+        }
+        ["config", "get-id", ids @ ..] if !ids.is_empty() => {
+            let p = config_proxy().await?;
+            let list: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+            println!("{}", p.call::<_, _, String>("GetValues", &(list, "")).await?);
+        }
+        ["config", "set-id", id, val] => {
+            let p = config_proxy().await?;
+            let json_val = serde_json::to_string(&nyx_config::portable::toml_to_json(&value(val))?)?;
+            println!("{}", p.call::<_, _, String>("SetValue", &(*id, "", json_val)).await?);
+        }
+        ["config", "set-id", id, val, "--yes"] => {
+            let p = config_proxy().await?;
+            let json_val = serde_json::to_string(&nyx_config::portable::toml_to_json(&value(val))?)?;
+            if id.starts_with("system.") {
+                let (rev, _): (u64, u32) = p.call("PrepareSet", &(*id, "", json_val)).await?;
+                println!("{}", p.call::<_, _, String>("ConfirmSet", &(rev, true)).await?);
+            } else {
+                println!("{}", p.call::<_, _, String>("SetValue", &(*id, "", json_val)).await?);
+            }
+        }
+        ["config", "profile", "save", name] => {
+            let p = config_proxy().await?;
+            let doc: String = p.call("Export", &()).await?;
+            p.call::<_, _, ()>("SaveProfile", &(*name, doc)).await?;
+        }
+        ["config", "profile", "save", name, file] => {
+            let p = config_proxy().await?;
+            let doc = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            p.call::<_, _, ()>("SaveProfile", &(*name, doc)).await?;
+        }
+        ["config", "profile", "load", name] => {
+            let p = config_proxy().await?;
+            println!("{}", p.call::<_, _, String>("LoadProfile", &(*name,)).await?);
+        }
+        ["config", "profile", "apply", name, rest @ ..] => {
+            let p = config_proxy().await?;
+            let doc: String = p.call("LoadProfile", &(*name,)).await?;
+            let (only, dry_run) = parse_apply_flags(rest)?;
+            let ids = only.unwrap_or_default();
+            println!("{}", p.call::<_, _, String>("ApplySelected", &(doc, ids, dry_run)).await?);
+        }
+        ["config", "reset-all", "--yes"] => {
+            let p = config_proxy().await?;
+            println!("{}", p.call::<_, _, String>("ResetAll", &()).await?);
+        }
+        ["config", "history"] => match config_proxy().await {
+            Ok(p) => {
+                let out: String = p.call("History", &(100u32,)).await?;
+                println!("{out}");
+            }
+            Err(_) => {
+                let entries = nyx_config::history::Journal::standard()?.list()?;
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            }
+        },
+        ["config", "rollback", rev, rest @ ..] => {
+            let rev: u64 = rev.parse().context("revision must be a number")?;
+            let dry_run = match rest {
+                [] => false,
+                ["--dry-run"] => true,
+                _ => bail!("unknown option {}", rest.join(" ")),
+            };
+            match config_proxy().await {
+                Ok(p) => {
+                    let out: String = p.call("Rollback", &(rev, dry_run)).await?;
+                    println!("{out}");
+                }
+                Err(_) => {
+                    let report = nyx_config::history::Journal::standard()?.rollback(&layers, rev, dry_run)?;
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+            }
+        }
+        ["config", "export"] => match config_proxy().await {
+            Ok(p) => {
+                let out: String = p.call("Export", &()).await?;
+                println!("{out}");
+            }
+            Err(_) => {
+                let bundle = nyx_config::portable::export_user(&layers)?;
+                println!("{}", serde_json::to_string_pretty(&bundle)?);
+            }
+        },
+        ["config", "export", "--output", file] => {
+            let text = match config_proxy().await {
+                Ok(p) => p.call::<_, _, String>("Export", &()).await?,
+                Err(_) => {
+                    let bundle = nyx_config::portable::export_user(&layers)?;
+                    serde_json::to_string_pretty(&bundle)?
+                }
+            };
+            std::fs::write(file, text)?;
+        }
+        ["config", "apply", file, rest @ ..] => {
+            let raw = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            let (only, dry_run) = parse_apply_flags(rest)?;
+            if let Ok(p) = config_proxy().await {
+                let ids = only.unwrap_or_default();
+                let out: String = p.call("ApplySelected", &(raw, ids, dry_run)).await?;
+                println!("{out}");
+            } else {
+                let bundle = nyx_config::portable::parse_bundle(&raw)?;
+                let report = nyx_config::portable::apply_bundle(
+                    &layers,
+                    &bundle,
+                    only.as_deref(),
+                    dry_run,
+                    "apply",
+                )?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            }
+        }
+        ["sync", rest @ ..] => run_sync(rest).await?,
+        ["automation", rest @ ..] => run_automation(rest).await?,
+        ["info", rest @ ..] => run_sysinfo("info", rest).await?,
+        ["health"] => run_sysinfo("health", &[]).await?,
+        ["diagnostics", rest @ ..] => run_sysinfo("diagnostics", rest).await?,
+        ["services-live"] => run_sysinfo("services-live", &[]).await?,
+        ["keep-awake", action] => run_user_toggle("nyx-keep-awake.service", action)?,
+        ["taildrop-receive", action] => run_user_toggle("nyx-tailscale-receive.service", action)?,
         _ => {
             eprint!("{}", usage());
             std::process::exit(exit::USAGE);
@@ -593,15 +771,308 @@ async fn main() {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn values_are_toml_or_text() {
-        assert_eq!(super::value("true"), toml::Value::Boolean(true));
-        assert_eq!(super::value("12"), toml::Value::Integer(12));
-        assert_eq!(super::value("nord"), toml::Value::String("nord".into()));
-        assert_eq!(super::value("\"a b\""), toml::Value::String("a b".into()));
+fn parse_apply_flags(rest: &[&str]) -> Result<(Option<Vec<String>>, bool)> {
+    let mut only = Vec::new();
+    let mut dry_run = false;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--dry-run" => dry_run = true,
+            "--only" => {
+                i += 1;
+                let id = rest.get(i).context("--only requires a setting ID")?;
+                only.push((*id).to_owned());
+            }
+            other => bail!("unknown option {other}"),
+        }
+        i += 1;
     }
+    Ok(((!only.is_empty()).then_some(only), dry_run))
+}
+
+async fn config_proxy() -> Result<zbus::Proxy<'static>> {
+    let conn = zbus::Connection::session().await?;
+    let proxy = zbus::Proxy::new(
+        &conn,
+        "io.github.design_nexus.nyx.Config1",
+        "/io/github/design_nexus/nyx/Config1",
+        "io.github.design_nexus.nyx.Config1",
+    )
+    .await?;
+    // Verify the bus name is owned so callers can fall back to local nyx-config when offline.
+    let dbus = zbus::fdo::DBusProxy::new(&conn).await?;
+    if !dbus
+        .name_has_owner("io.github.design_nexus.nyx.Config1".try_into()?)
+        .await?
+    {
+        bail!("Config1 service is not running");
+    }
+    Ok(proxy)
+}
+
+async fn sync_proxy() -> Result<zbus::Proxy<'static>> {
+    let conn = zbus::Connection::session().await?;
+    Ok(zbus::Proxy::new(
+        &conn,
+        "io.github.design_nexus.nyx.SettingsSync1",
+        "/io/github/design_nexus/nyx/SettingsSync1",
+        "io.github.design_nexus.nyx.SettingsSync1",
+    )
+    .await?)
+}
+
+async fn run_sync(args: &[&str]) -> Result<()> {
+    let p = sync_proxy().await?;
+    match args {
+        ["status"] => println!("{}", p.call::<_, _, String>("Status", &()).await?),
+        ["init", fp, "--yes"] => {
+            p.call::<_, _, ()>("Init", &(*fp,)).await?;
+        }
+        ["trust", fp, "--yes"] => {
+            p.call::<_, _, ()>("Trust", &(*fp,)).await?;
+        }
+        ["revoke", fp, "--yes"] => {
+            p.call::<_, _, ()>("Revoke", &(*fp,)).await?;
+        }
+        ["select", rest @ .., "--yes"] if !rest.is_empty() => {
+            let ids: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
+            p.call::<_, _, ()>("Select", &(ids,)).await?;
+        }
+        ["override", id, state, "--yes"] => {
+            let enabled = match *state {
+                "on" => true,
+                "off" => false,
+                other => bail!("on or off, not {other}"),
+            };
+            p.call::<_, _, ()>("SetOverride", &(*id, enabled)).await?;
+        }
+        ["publish", peer, file] => {
+            let bytes: Vec<u8> = p.call("Publish", &(*peer,)).await?;
+            std::fs::write(file, bytes)?;
+        }
+        ["receive", file, rest @ ..] => {
+            let preview = match rest {
+                ["--dry-run"] => true,
+                ["--yes"] => false,
+                _ => bail!("specify --dry-run or --yes"),
+            };
+            let bytes = std::fs::read(file).with_context(|| format!("reading {file}"))?;
+            let reply: String = p.call("Receive", &(bytes, preview)).await?;
+            println!("{reply}");
+        }
+        ["exchange", dir, rest @ ..] => {
+            let preview = match rest {
+                ["--dry-run"] => true,
+                ["--yes"] => false,
+                _ => bail!("specify --dry-run or --yes"),
+            };
+            let reply: String = p.call("Exchange", &(*dir, preview)).await?;
+            println!("{reply}");
+        }
+        ["resolve", id, "local", "--yes"] => {
+            let reply: String = p.call("Resolve", &(*id, "local", "")).await?;
+            println!("{reply}");
+        }
+        ["resolve", id, val_json, "--yes"] => {
+            let reply: String = p.call("Resolve", &(*id, "value", *val_json)).await?;
+            println!("{reply}");
+        }
+        ["recover", "--retry", "--yes"] => {
+            let reply: String = p.call("Recover", &(false,)).await?;
+            println!("{reply}");
+        }
+        ["recover", "--keep-local", "--yes"] => {
+            let reply: String = p.call("Recover", &(true,)).await?;
+            println!("{reply}");
+        }
+        _ => bail!("unknown sync subcommand; see nyx-system --help"),
+    }
+    Ok(())
+}
+
+async fn automation_proxy() -> Result<zbus::Proxy<'static>> {
+    let conn = zbus::Connection::session().await?;
+    Ok(zbus::Proxy::new(
+        &conn,
+        "io.github.design_nexus.nyx.Automation1",
+        "/io/github/design_nexus/nyx/Automation1",
+        "io.github.design_nexus.nyx.Automation1",
+    )
+    .await?)
+}
+
+#[derive(serde::Deserialize, serde::Serialize, zbus::zvariant::Type)]
+struct AutomationTrigger {
+    kind: String,
+    value: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, zbus::zvariant::Type)]
+struct AutomationCondition {
+    topic: String,
+    field: String,
+    operator: String,
+    value: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, zbus::zvariant::Type)]
+struct AutomationStep {
+    action: String,
+    parameters: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, zbus::zvariant::Type)]
+struct AutomationWorkflow {
+    id: String,
+    enabled: bool,
+    trigger: AutomationTrigger,
+    conditions: Vec<AutomationCondition>,
+    steps: Vec<AutomationStep>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, zbus::zvariant::Type)]
+struct AutomationRecord {
+    id: String,
+    trigger: String,
+    timestamp: u64,
+    status: String,
+    completed_steps: u32,
+    message: String,
+}
+
+async fn run_automation(args: &[&str]) -> Result<()> {
+    let p = automation_proxy().await?;
+    match args {
+        ["list"] => {
+            let list: Vec<AutomationWorkflow> = p.call("List", &()).await?;
+            println!("{}", serde_json::to_string_pretty(&list)?);
+        }
+        ["put", file, "--yes"] => {
+            let text = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            p.call::<_, _, ()>("PutToml", &(text, true)).await?;
+        }
+        ["remove", id, "--yes"] => {
+            p.call::<_, _, ()>("Remove", &(*id, true)).await?;
+        }
+        ["enable", id, "--yes"] => {
+            p.call::<_, _, ()>("SetEnabled", &(*id, true, true)).await?;
+        }
+        ["disable", id, "--yes"] => {
+            p.call::<_, _, ()>("SetEnabled", &(*id, false, true)).await?;
+        }
+        ["run", id, "--yes"] => {
+            let rec: AutomationRecord = p.call("Run", &(*id, "manual", true)).await?;
+            println!("{}", serde_json::to_string_pretty(&rec)?);
+        }
+        ["run", id, "--calendar", "--yes"] => {
+            let rec: AutomationRecord = p.call("Run", &(*id, "calendar", true)).await?;
+            println!("{}", serde_json::to_string_pretty(&rec)?);
+        }
+        ["history"] => {
+            let hist: Vec<AutomationRecord> = p.call("History", &()).await?;
+            println!("{}", serde_json::to_string_pretty(&hist)?);
+        }
+        _ => bail!("unknown automation subcommand; see nyx-system --help"),
+    }
+    Ok(())
+}
+
+async fn sysinfo_proxy() -> Result<zbus::Proxy<'static>> {
+    let conn = zbus::Connection::session().await?;
+    Ok(zbus::Proxy::new_owned(
+        conn,
+        "io.github.design_nexus.nyx.SystemInfo1",
+        "/io/github/design_nexus/nyx/SystemInfo1",
+        "io.github.design_nexus.nyx.SystemInfo1",
+    )
+    .await?)
+}
+
+async fn run_sysinfo(cmd: &str, args: &[&str]) -> Result<()> {
+    let p = sysinfo_proxy().await?;
+    let json_text: String = match cmd {
+        "info" => {
+            if args.is_empty() {
+                p.call("Info", &()).await?
+            } else {
+                let topics: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+                p.call("Snapshot", &(topics,)).await?
+            }
+        }
+        "health" => p.call("Overview", &()).await?,
+        "services-live" => p.call("ServiceCatalog", &()).await?,
+        "diagnostics" => {
+            let mut unit = String::new();
+            let mut lines: u32 = 30;
+            let mut i = 0;
+            while i < args.len() {
+                match args[i] {
+                    "--lines" if i + 1 < args.len() => {
+                        lines = args[i + 1].parse().context("Invalid --lines count")?;
+                        i += 2;
+                    }
+                    flag if flag.starts_with("--lines=") => {
+                        lines = flag["--lines=".len()..]
+                            .parse()
+                            .context("Invalid --lines count")?;
+                        i += 1;
+                    }
+                    arg if !arg.starts_with('-') && unit.is_empty() => {
+                        unit = arg.to_owned();
+                        i += 1;
+                    }
+                    other => bail!("unexpected diagnostics argument: {other}"),
+                }
+            }
+            p.call("Diagnostics", &(unit, lines)).await?
+        }
+        _ => bail!("unknown SystemInfo1 subcommand"),
+    };
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&json_text) {
+        println!("{}", serde_json::to_string_pretty(&parsed)?);
+    } else {
+        println!("{json_text}");
+    }
+    Ok(())
+}
+
+fn run_user_toggle(unit: &str, action: &str) -> Result<()> {
+    match action {
+        "on" | "start" => {
+            let status = std::process::Command::new("systemctl")
+                .args(["--user", "start", unit])
+                .status()?;
+            if !status.success() {
+                bail!("failed to start {unit}");
+            }
+            println!("{unit}: active");
+        }
+        "off" | "stop" => {
+            let status = std::process::Command::new("systemctl")
+                .args(["--user", "stop", unit])
+                .status()?;
+            if !status.success() {
+                bail!("failed to stop {unit}");
+            }
+            println!("{unit}: inactive");
+        }
+        "status" => {
+            let out = std::process::Command::new("systemctl")
+                .args(["--user", "is-active", unit])
+                .output()?;
+            let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            println!(
+                "{}",
+                if state.is_empty() {
+                    "inactive"
+                } else {
+                    &state
+                }
+            );
+        }
+        _ => bail!("expected on, off, or status"),
+    }
+    Ok(())
 }
 
 /// Seconds since the epoch as the local date and time, `2026-11-16 14:05`.
@@ -619,5 +1090,16 @@ fn local_time(secs: i64) -> String {
             return secs.to_string();
         }
         String::from_utf8_lossy(&buf[..n]).into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn values_are_toml_or_text() {
+        assert_eq!(super::value("true"), toml::Value::Boolean(true));
+        assert_eq!(super::value("12"), toml::Value::Integer(12));
+        assert_eq!(super::value("nord"), toml::Value::String("nord".into()));
+        assert_eq!(super::value("\"a b\""), toml::Value::String("a b".into()));
     }
 }

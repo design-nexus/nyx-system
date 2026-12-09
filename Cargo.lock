@@ -544,6 +544,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyx-automationd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "zbus",
+]
+
+[[package]]
 name = "nyx-catalog"
 version = "0.1.0"
 dependencies = [
@@ -561,8 +575,26 @@ dependencies = [
  "anyhow",
  "notify",
  "serde",
+ "serde_json",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "nyx-configd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "notify",
+ "nyx-config",
+ "nyx-system-proto",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "zbus",
 ]
 
 [[package]]
@@ -574,6 +606,28 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "nyx-openpgp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "tempfile",
+]
+
+[[package]]
+name = "nyx-powerd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "nyx-config",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml",
+ "zbus",
 ]
 
 [[package]]
@@ -589,6 +643,38 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "nyx-syncd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nyx-config",
+ "nyx-openpgp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "zbus",
+]
+
+[[package]]
+name = "nyx-sysinfod"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "libc",
+ "nyx-config",
+ "nyx-update",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "zbus",
 ]
 
 [[package]]

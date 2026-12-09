@@ -7,7 +7,17 @@
 
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+
+const MAX_TRUST_BYTES: usize = 256 * 1024;
+
+fn read_capped(path: &Path) -> std::io::Result<String> {
+    let file = std::fs::File::open(path)?;
+    let mut buf = String::new();
+    file.take(MAX_TRUST_BYTES as u64).read_to_string(&mut buf)?;
+    Ok(buf)
+}
 
 pub const SYSTEM_LIST: &str = "/etc/nyx/trusted-bin.system";
 pub const LIST: &str = "/etc/nyx/trusted-bin";
@@ -29,7 +39,7 @@ pub fn profile_store_paths(home: &Path) -> Vec<PathBuf> {
         if !profile.starts_with("/nix/store") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(profile.join("manifest.json")) else { continue };
+        let Ok(text) = read_capped(&profile.join("manifest.json")) else { continue };
         out.extend(manifest_paths(&text));
     }
     out.into_iter().collect()
@@ -90,7 +100,7 @@ pub fn refresh(state: &Path, uid: u32, home: &Path) -> Result<usize> {
         .map(|p| format!("{}/bin", p.display()))
         .collect();
     let file = state_file(state);
-    let mut lines: Vec<String> = std::fs::read_to_string(&file)
+    let mut lines: Vec<String> = read_capped(&file)
         .unwrap_or_default()
         .lines()
         .filter(|l| l.split_once(' ').is_some_and(|(u, _)| u != uid.to_string()))
@@ -105,8 +115,8 @@ pub fn refresh(state: &Path, uid: u32, home: &Path) -> Result<usize> {
 
 /// [`LIST`]: the system's folders and every person's, the ones still there.
 pub fn compose(state: &Path, system: &Path, list: &Path) -> Result<()> {
-    let mut dirs: Vec<String> = std::fs::read_to_string(system).unwrap_or_default().lines().map(String::from).collect();
-    for l in std::fs::read_to_string(state_file(state)).unwrap_or_default().lines() {
+    let mut dirs: Vec<String> = read_capped(system).unwrap_or_default().lines().map(String::from).collect();
+    for l in read_capped(&state_file(state)).unwrap_or_default().lines() {
         if let Some((_, d)) = l.split_once(' ')
             && Path::new(d).is_dir()
             && !dirs.iter().any(|x| x == d)

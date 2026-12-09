@@ -14,6 +14,8 @@ use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
+pub mod history;
+pub mod portable;
 pub mod store;
 #[cfg(feature = "watch")]
 pub mod watch;
@@ -109,36 +111,80 @@ impl Layers {
     /// Set a key in one writable layer (system or user), keeping the rest of the file.
     pub fn set(&self, layer: Layer, domain: &str, key: &str, value: Value) -> Result<()> {
         ensure!(layer != Layer::Defaults, "distribution defaults are read-only");
-        let path = key_path(key)?;
         let mut table = self.read(layer, domain)?;
-        let (last, parents) = path.split_last().expect("key_path is never empty");
-        let mut at = &mut table;
-        for part in parents {
-            let entry = at.entry(part.to_string()).or_insert_with(|| Value::Table(Table::new()));
-            let Value::Table(next) = entry else { bail!("{key}: {part} isn't a table") };
-            at = next;
-        }
-        at.insert(last.to_string(), value);
+        set_in_table(&mut table, key, value)?;
         write(&self.file(layer, domain)?, &table)
     }
 
     /// Remove a key from one writable layer, so the one below shows through again.
     pub fn reset(&self, layer: Layer, domain: &str, key: &str) -> Result<()> {
         ensure!(layer != Layer::Defaults, "distribution defaults are read-only");
-        let path = key_path(key)?;
         let mut table = self.read(layer, domain)?;
-        let (last, parents) = path.split_last().expect("key_path is never empty");
-        let mut at = &mut table;
-        for part in parents {
-            match at.get_mut(*part) {
-                Some(Value::Table(next)) => at = next,
-                _ => return Ok(()),
-            }
-        }
-        if at.remove(*last).is_some() {
+        if remove_in_table(&mut table, key)? {
             write(&self.file(layer, domain)?, &table)?;
         }
         Ok(())
+    }
+
+    /// Apply multiple key updates/removals to one domain in a single read-modify-write cycle.
+    pub fn apply_batch(&self, layer: Layer, domain: &str, changes: &[(&str, Option<Value>)]) -> Result<()> {
+        ensure!(layer != Layer::Defaults, "distribution defaults are read-only");
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let mut table = self.read(layer, domain)?;
+        let mut dirty = false;
+        for (key, value) in changes {
+            match value {
+                Some(v) => {
+                    set_in_table(&mut table, key, v.clone())?;
+                    dirty = true;
+                }
+                None => {
+                    if remove_in_table(&mut table, key)? {
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        if dirty {
+            write(&self.file(layer, domain)?, &table)?;
+        }
+        Ok(())
+    }
+
+    /// Set a user-layer key and record the change in the config history journal when portable.
+    pub fn set_tracked(&self, domain: &str, key: &str, value: Value, source: &str) -> Result<()> {
+        let id = format!("{domain}.{key}");
+        if portable::is_portable_id(&id)
+            && let Ok(journal) = history::Journal::standard()
+        {
+            let ids = vec![id];
+            let before = history::Journal::snapshot_ids(self, &ids)?;
+            let rev = journal.begin(source, before, None)?;
+            let res = self.set(Layer::User, domain, key, value);
+            let after = history::Journal::snapshot_ids(self, &ids).unwrap_or_default();
+            let _ = journal.finish(rev, after, res.is_ok());
+            return res;
+        }
+        self.set(Layer::User, domain, key, value)
+    }
+
+    /// Reset a user-layer key and record the change in the config history journal when portable.
+    pub fn reset_tracked(&self, domain: &str, key: &str, source: &str) -> Result<()> {
+        let id = format!("{domain}.{key}");
+        if portable::is_portable_id(&id)
+            && let Ok(journal) = history::Journal::standard()
+        {
+            let ids = vec![id];
+            let before = history::Journal::snapshot_ids(self, &ids)?;
+            let rev = journal.begin(source, before, None)?;
+            let res = self.reset(Layer::User, domain, key);
+            let after = history::Journal::snapshot_ids(self, &ids).unwrap_or_default();
+            let _ = journal.finish(rev, after, res.is_ok());
+            return res;
+        }
+        self.reset(Layer::User, domain, key)
     }
 }
 
@@ -155,6 +201,32 @@ fn key_path(key: &str) -> Result<Vec<&str>> {
         "invalid settings key: {key}"
     );
     Ok(parts)
+}
+
+fn set_in_table(table: &mut Table, key: &str, value: Value) -> Result<()> {
+    let path = key_path(key)?;
+    let (last, parents) = path.split_last().expect("key_path is never empty");
+    let mut at = table;
+    for part in parents {
+        let entry = at.entry(part.to_string()).or_insert_with(|| Value::Table(Table::new()));
+        let Value::Table(next) = entry else { bail!("{key}: {part} isn't a table") };
+        at = next;
+    }
+    at.insert(last.to_string(), value);
+    Ok(())
+}
+
+fn remove_in_table(table: &mut Table, key: &str) -> Result<bool> {
+    let path = key_path(key)?;
+    let (last, parents) = path.split_last().expect("key_path is never empty");
+    let mut at = table;
+    for part in parents {
+        match at.get_mut(*part) {
+            Some(Value::Table(next)) => at = next,
+            _ => return Ok(false),
+        }
+    }
+    Ok(at.remove(*last).is_some())
 }
 
 fn lookup<'a>(table: &'a Table, path: &[&str]) -> Option<&'a Value> {
@@ -180,9 +252,16 @@ pub fn merge(into: &mut Table, over: Table) {
 
 /// Replace the file atomically.
 fn write(path: &Path, table: &Table) -> Result<()> {
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = path.parent().context("settings file has no folder")?;
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{}.{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("settings"), std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(
+        ".{}.{}.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("settings"),
+        std::process::id(),
+        seq
+    ));
     std::fs::write(&tmp, toml::to_string(table)?)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
